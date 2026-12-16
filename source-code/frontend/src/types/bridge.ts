@@ -29,6 +29,7 @@ import type {
   VersionInfo,
   RemoteInfo
 } from './version'
+import type { UpdateResult } from './plugin'
 import type {
   CheckProcessResult,
   KillProcessResult
@@ -590,6 +591,24 @@ export interface PyWebViewAPI {
   open_log_file: (logFilePath: string) => Promise<ApiResponse>;
   update_plugin: (pluginName: string, force?: boolean) => Promise<PluginUpdateResponse>;
   update_all_plugins: (pythonPath?: string, maxWorkers?: number) => Promise<BatchUpdateResponse>;
+  get_batch_update_progress: () => Promise<{
+    success: boolean;
+    is_updating?: boolean;
+    finished?: boolean;
+    completed?: number;
+    total?: number;
+    current_plugin?: string;
+    items?: Array<{
+      name: string;
+      status: string;
+      message: string;
+      progress: number;
+      dependency_changed?: boolean;
+    }>;
+    summary?: { total: number; success: number; failed: number; dependencies_installed: number } | null;
+    results?: UpdateResult[] | null;
+    error?: string | null;
+  }>;
   get_update_info: (pluginName: string) => Promise<UpdateInfoResponse>;
   switch_plugin_branch: (pluginName: string, branch: string, commitHash?: string, commitDate?: string) => Promise<ApiResponse>;
   get_plugin_branches: (pluginName: string) => Promise<BranchesResponse>;

@@ -413,6 +413,14 @@ class PluginControllerBridge:
             max_workers=max_workers
         )
     
+    def get_batch_update_progress(self) -> Dict:
+        """获取批量更新进度（前端轮询）。委托给 PluginController 的进度池。"""
+        try:
+            return self.controller.get_batch_update_progress()
+        except Exception as e:
+            logger.error(f"[PluginControllerBridge] 获取批量更新进度失败: {e}")
+            return {'success': False, 'error': str(e)}
+
     def get_update_info(self, plugin_name: str) -> Dict:
         """获取更新信息"""
         if not self._ensure_environment_set():

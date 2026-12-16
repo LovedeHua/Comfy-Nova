@@ -79,6 +79,21 @@ class PluginController:
             'updated_plugins': []
         }
         self._refresh_lock = threading.Lock()
+
+        # 批量更新进度跟踪（后台线程执行，前端轮询）
+        # 结构与 _refresh_progress 类似，但不复用：刷新插件列表与批量更新
+        # 可能同时发生，混用会让两边进度互相覆盖。
+        self._batch_update_progress = {
+            'is_updating': False,
+            'completed': 0,
+            'total': 0,
+            'current_plugin': '',
+            'items': {},          # plugin_name -> {status, message, progress, dependency_changed, ...}
+            'summary': None,      # 完成后填 {total, success, failed, dependencies_installed}
+            'results': None,      # 完成后填原始 results（供前端接口继续用）
+            'error': None,
+            'finished': False,
+        }
         
         # 后台更新任务跟踪
         self._background_thread: Optional[threading.Thread] = None
@@ -1427,10 +1442,124 @@ class PluginController:
         self,
         python_path: Optional[Path] = None,
         max_workers: Optional[int] = None,
-        backup: bool = True
+        backup: bool = True,
+        background: bool = True,
     ) -> Dict:
+        """一键更新所有插件。
+
+        默认在后台线程执行（background=True），立即返回并让前端轮询
+        get_batch_update_progress 显示逐个插件进度。此前同步阻塞要等全部
+        更新完才返回，前端只能整段显示"正在更新"，看不到每项进度。
+
+        background=False 保留原同步行为（供测试与脚本调用）。
         """
-        一键更新所有插件(增强版)
+        if not background:
+            return self._run_update_all_plugins(python_path, max_workers, backup)
+
+        if not self.current_env_id or not self.custom_nodes_paths:
+            return {'success': False, 'error': '未设置环境'}
+
+        with self._refresh_lock:
+            if self._batch_update_progress.get("is_updating"):
+                return {'success': False, 'error': '批量更新已在进行中'}
+
+            # 先列出待更新插件，让前端立刻拿到完整的等待队列
+            plugins = self.cache.load_plugins_cache(self.current_env_id)
+            pending = [p for p in plugins if p.has_update]
+            items = {
+                p.name: {
+                    'name': p.name,
+                    'status': 'waiting',
+                    'message': '',
+                    'progress': 0,
+                    'dependency_changed': False,
+                }
+                for p in pending
+            }
+            self._batch_update_progress = {
+                'is_updating': True,
+                'completed': 0,
+                'total': len(pending),
+                'current_plugin': '',
+                'items': items,
+                'summary': None,
+                'results': None,
+                'error': None,
+                'finished': False,
+            }
+
+        def _run() -> None:
+            try:
+                result = self._run_update_all_plugins(
+                    python_path, max_workers, backup,
+                    progress_hook=self._on_batch_update_plugin_result,
+                )
+                with self._refresh_lock:
+                    # 被 manager 过滤掉的插件（非 git 仓库 / has_update=False）不会
+                    # 触发回调，仍停在 waiting；统一标记为跳过，避免前端一直转圈
+                    items = self._batch_update_progress.get('items') or {}
+                    for entry in items.values():
+                        if entry.get('status') == 'waiting':
+                            entry['status'] = 'failed'
+                            entry['message'] = entry.get('message') or '已跳过（无需更新）'
+                    self._batch_update_progress['items'] = items
+                    self._batch_update_progress['results'] = result.get('results')
+                    self._batch_update_progress['summary'] = result.get('summary')
+                    self._batch_update_progress['error'] = result.get('error')
+                    self._batch_update_progress['is_updating'] = False
+                    self._batch_update_progress['finished'] = True
+            except Exception as exc:
+                logger.error(f"[PluginController] 后台批量更新异常: {exc}")
+                with self._refresh_lock:
+                    self._batch_update_progress['error'] = str(exc)
+                    self._batch_update_progress['is_updating'] = False
+                    self._batch_update_progress['finished'] = True
+
+        thread = threading.Thread(target=_run, daemon=True, name="plugin-batch-update")
+        thread.start()
+        return {'success': True, 'background': True, 'total': len(pending)}
+
+    def _on_batch_update_plugin_result(self, plugin_name: str, status: str,
+                                       message: str, dependency_changed: bool = False) -> None:
+        """批量更新中单个插件完成时更新进度池。"""
+        with self._refresh_lock:
+            items = self._batch_update_progress.get('items') or {}
+            entry = items.get(plugin_name, {"name": plugin_name})
+            entry['status'] = status
+            entry['message'] = message or ''
+            entry['progress'] = 100
+            entry['dependency_changed'] = bool(dependency_changed)
+            items[plugin_name] = entry
+            self._batch_update_progress['items'] = items
+            self._batch_update_progress['current_plugin'] = plugin_name
+            done = sum(1 for it in items.values() if it.get("status") in ("success", "failed"))
+            self._batch_update_progress['completed'] = done
+
+    def get_batch_update_progress(self) -> Dict:
+        """获取批量更新进度（前端轮询）。"""
+        with self._refresh_lock:
+            state = self._batch_update_progress
+            return {
+                'success': True,
+                'is_updating': state.get('is_updating', False),
+                'finished': state.get('finished', False),
+                'completed': state.get('completed', 0),
+                'total': state.get('total', 0),
+                'current_plugin': state.get('current_plugin', ''),
+                'items': list((state.get('items') or {}).values()),
+                'summary': state.get('summary'),
+                'results': state.get('results'),
+                'error': state.get('error'),
+            }
+
+    def _run_update_all_plugins(
+        self,
+        python_path: Optional[Path] = None,
+        max_workers: Optional[int] = None,
+        backup: bool = True,
+        progress_hook=None,
+    ) -> Dict:
+        """一键更新所有插件(增强版)
         
         增强功能:
         1. 获取当前环境配置
@@ -1496,10 +1625,20 @@ class PluginController:
                 }
             
             # 批量更新(传递 python_path, max_workers 和 backup)
+            def _progress_callback(plugin_name: str, progress: int, status: str, result=None):
+                try:
+                    if progress_hook:
+                        msg = getattr(result, "message", "") if result else ""
+                        dep = bool(getattr(result, "dependency_changed", False)) if result else False
+                        progress_hook(plugin_name, status, msg, dep)
+                except Exception as cb_err:
+                    logger.warning(f"[PluginController] 批量更新进度回调失败: {cb_err}")
+
             results = self.manager.update_all_plugins(
                 plugins=plugins_to_update,
                 python_path=python_path,
                 max_workers=max_workers,
+                progress_callback=_progress_callback,
                 backup=backup
             )
             

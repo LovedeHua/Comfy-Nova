@@ -9,6 +9,39 @@
 - 变更条目用 `- ` 开头；分节用 `### 修复` / `### 改进` / `### 新增`
 - 与 `source-code/comfyui_box_version.py` 的版本号保持一致
 
+## V1.8.4
+
+> 发布日期：2026-12-16
+
+### 新功能
+
+- **多插件更新进度条**：批量更新此前是同步阻塞调用，界面整段显示
+  「正在更新插件」，看不到逐个插件进度，也不知道还要等多久。
+  改为**后台线程执行 + 前端轮询**：
+  - 后端 `PluginController.update_all_plugins` 默认后台执行，
+    新增进度池 `_batch_update_progress`（total / completed /
+    current_plugin / 每插件 status+message+dependency_changed）
+    与 `get_batch_update_progress()` 查询接口
+  - 进度池接收 manager 的 `progress_callback`，每完成一个插件
+    即时更新对应条目（success / failed）
+  - 桥接层 `PluginControllerBridge` 与 `api.py` 暴露
+    `get_batch_update_progress`
+  - 前端 `BatchUpdateModal` 启动后台更新后每 400ms 轮询：
+    顶部新增总进度条（已完成/总数 + 百分比 + 当前处理的插件名），
+    下方逐插件列表实时切换 等待中/更新中/成功/失败
+  - 兼容同步返回（旧版后端/测试桩无 `background` 时直接走原结果处理）
+  - 模态框卸载时置取消标记，停止轮询避免空转
+
+### 实测
+
+- 后端端到端模拟（mock manager）：启动立即返回
+  `background:true, total:3`，轮询过程逐插件推进
+  `waiting×3 → 1 success → 1 success+1 failed → 全部完成`，
+  摘要 `success:2, failed:1`
+- tsc / build 通过
+
+---
+
 ## V1.8.3
 
 > 发布日期：2026-11-25

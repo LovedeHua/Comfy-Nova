@@ -1718,7 +1718,9 @@
       "oneClick": "One-click Update {count}",
       "closeWarningTitle": "Update In Progress",
       "closeWarningDescription": "Plugins are being updated. Force closing may cause some plugins to be corrupted or in an inconsistent state. Are you sure?",
-      "closeAnyway": "Close Anyway"
+      "closeAnyway": "Close Anyway",
+      "overallProgress": "Overall progress {{completed}} / {{total}}",
+      "currentPlugin": "Processing: {{name}}"
     },
     "filter": {
       "enabledOnly": "Enabled Only",

@@ -4864,6 +4864,10 @@ class Api:
         """
         return self._plugin_controller.update_all_plugins(python_path, max_workers)
 
+    def get_batch_update_progress(self):
+        """获取批量更新进度（前端轮询用）"""
+        return self._plugin_controller.get_batch_update_progress()
+
     def get_update_info(self, plugin_name: str):
         """获取更新信息"""
         return self._plugin_controller.get_update_info(plugin_name)

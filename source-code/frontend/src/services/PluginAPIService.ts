@@ -12,6 +12,7 @@ import type {
   UpdateInfoResponse,
   BranchesResponse,
   BatchUpdateResponse,
+  UpdateResult,
   ConflictsResponse,
   PluginUpdateResponse,
   DependencyInstallResponse,
@@ -790,6 +791,31 @@ export class PluginAPIService {
    * @param maxWorkers - 并发数（可选）
    * @returns 批量更新结果
    */
+  /** 查询批量更新进度（后台执行，前端轮询） */
+  async getBatchUpdateProgress(): Promise<{
+    success: boolean
+    is_updating?: boolean
+    finished?: boolean
+    completed?: number
+    total?: number
+    current_plugin?: string
+    items?: Array<{ name: string; status: string; message: string; progress: number; dependency_changed?: boolean }>
+    summary?: { total: number; success: number; failed: number; dependencies_installed: number } | null
+    results?: UpdateResult[] | null
+    error?: string | null
+  }> {
+    if (!isPyWebView()) {
+      return { success: true, is_updating: false, finished: true, completed: 0, total: 0, items: [] }
+    }
+    try {
+      return await window.pywebview.api.get_batch_update_progress()
+    } catch (error) {
+      const apiError = handleAPIError(error, '获取批量更新进度');
+      logError('获取批量更新进度', apiError);
+      throw apiError;
+    }
+  }
+
   async updateAllPlugins(
     pythonPathOrOptions?: string | { concurrency?: number },
     maxWorkers?: number

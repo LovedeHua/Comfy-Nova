@@ -10,11 +10,12 @@
  * 验证需求: 2.1, 2.3, 7.1, 7.2, 7.3, 7.6, 7.7（批量更新）
  */
 
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { Loading } from '@/components/ui/Loading';
+import { Progress } from '@/components/ui/progress';
 import {
   Dialog,
   DialogContent,
@@ -93,6 +94,14 @@ export const BatchUpdateModal: React.FC<BatchUpdateModalProps> = ({
   });
   const [error, setError] = useState<string | null>(null);
   const [showCloseConfirm, setShowCloseConfirm] = useState<boolean>(false);
+  // 轮询中止标记：模态框卸载/用户强制关闭后停止轮询，避免后台空转
+  const pollCancelledRef = useRef<boolean>(false);
+  // 批量更新在后台线程执行，前端轮询进度：显示"已完成/总数"与当前正在处理的插件
+  const [batchProgress, setBatchProgress] = useState<{ completed: number; total: number; current: string }>({
+    completed: 0,
+    total: 0,
+    current: '',
+  });
 
   /**
    * 初始化更新进度
@@ -182,16 +191,64 @@ export const BatchUpdateModal: React.FC<BatchUpdateModalProps> = ({
         source: maxWorkers !== undefined ? 'props' : 'settings'
       });
 
-      // 调用批量更新 API
-      const response = await pluginAPI.updateAllPlugins(undefined, concurrency);
+      // 启动批量更新。后端新版本默认在后台线程执行（返回 background:true），
+      // 前端轮询逐个插件进度；旧版/测试桩同步返回完整 results，则直接沿用结果。
+      const startRes = await pluginAPI.updateAllPlugins(undefined, concurrency);
+      console.log('[BatchUpdateModal] 启动批量更新:', startRes);
+      if (!startRes?.success) {
+        const startError = (startRes as { error?: string })?.error || t('plugin.batchUpdate.failed');
+        setError(startError);
+        plugins.forEach(plugin => {
+          updatePluginProgress(plugin.name, { status: 'failed', progress: 0, message: startError });
+        });
+        return;
+      }
 
-      // 日志：记录 API 响应
-      console.log('[BatchUpdateModal] API 响应', {
-        success: response.success,
-        resultsCount: response.results?.length || 0,
-        summary: response.summary,
-        error: response.error
-      });
+      let response: Awaited<ReturnType<typeof pluginAPI.getBatchUpdateProgress>> | null =
+        startRes as unknown as Awaited<ReturnType<typeof pluginAPI.getBatchUpdateProgress>>;
+
+      if ((startRes as { background?: boolean }).background) {
+        // 后台模式：轮询直到 finished
+        const POLL_INTERVAL_MS = 400;
+        const startedAt = Date.now();
+        const MAX_WAIT_MS = 30 * 60 * 1000; // 兜底上限，防止永久轮询
+        response = null;
+        while (Date.now() - startedAt < MAX_WAIT_MS) {
+          if (pollCancelledRef.current) break;
+          await new Promise(resolve => setTimeout(resolve, POLL_INTERVAL_MS));
+          if (pollCancelledRef.current) break;
+          const progressRes = await pluginAPI.getBatchUpdateProgress();
+          if (!progressRes?.success) continue;
+
+          // 增量刷新每个插件的状态（等待中的插件随后端进度更新）
+          (progressRes.items || []).forEach((item) => {
+            const mappedStatus =
+              item.status === 'success' || item.status === 'failed'
+                ? item.status
+                : item.status === 'waiting'
+                  ? 'waiting'
+                  : 'updating';
+            updatePluginProgress(item.name, {
+              status: mappedStatus,
+              progress: item.progress ?? (mappedStatus === 'waiting' ? 0 : 10),
+              message: item.message || '',
+            });
+          });
+          setBatchProgress({
+            completed: progressRes.completed ?? 0,
+            total: progressRes.total ?? 0,
+            current: progressRes.current_plugin || '',
+          });
+          if (progressRes.finished) {
+            response = progressRes;
+            break;
+          }
+        }
+        if (!response) {
+          setError(t('plugin.batchUpdate.error'));
+          return;
+        }
+      }
 
       if (response.success && response.results) {
         // 日志：记录每个插件的更新结果
@@ -326,6 +383,16 @@ export const BatchUpdateModal: React.FC<BatchUpdateModalProps> = ({
   }, []);
 
   /**
+   * 卸载时停止轮询
+   */
+  useEffect(() => {
+    pollCancelledRef.current = false;
+    return () => {
+      pollCancelledRef.current = true;
+    };
+  }, []);
+
+  /**
    * 处理关闭
    * 验证需求: 3.1, 3.2（更新完成前不可关闭）
    */
@@ -394,6 +461,33 @@ export const BatchUpdateModal: React.FC<BatchUpdateModalProps> = ({
                 {completed ? t('plugin.batchUpdate.completed') : t('plugin.batchUpdate.inProgress')}
               </DialogDescription>
             </DialogHeader>
+
+            {/* 总体进度条：已完成/总数 + 当前正在更新的插件 */}
+            {batchProgress.total > 0 && (
+              <div className="mb-4 space-y-2" data-testid="batch-update-overall-progress">
+                <div className="flex items-center justify-between text-sm">
+                  <span className="text-muted-foreground">
+                    {t('plugin.batchUpdate.overallProgress', {
+                      completed: batchProgress.completed,
+                      total: batchProgress.total,
+                    })}
+                  </span>
+                  <span className="font-medium text-foreground">
+                    {Math.round((batchProgress.completed / batchProgress.total) * 100)}%
+                  </span>
+                </div>
+                <Progress
+                  value={batchProgress.completed}
+                  max={batchProgress.total}
+                  className="h-2"
+                />
+                {!completed && batchProgress.current && (
+                  <div className="truncate text-xs text-muted-foreground">
+                    {t('plugin.batchUpdate.currentPlugin', { name: batchProgress.current })}
+                  </div>
+                )}
+              </div>
+            )}
 
         {/* 全局错误提示 */}
         {error && (
