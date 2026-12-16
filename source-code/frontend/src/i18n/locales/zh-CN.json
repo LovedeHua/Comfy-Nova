@@ -1836,8 +1836,8 @@
       "closeWarningTitle": "更新进行中",
       "closeWarningDescription": "正在更新插件，强制关闭可能导致部分插件损坏或处于不一致状态。是否确认关闭？",
       "closeAnyway": "仍然关闭",
-      "overallProgress": "总体进度 {{completed}} / {{total}}",
-      "currentPlugin": "正在处理：{{name}}"
+      "overallProgress": "总体进度 {completed} / {total}",
+      "currentPlugin": "正在处理：{name}"
     },
     "filter": {
       "enabledOnly": "仅显示已启用",

@@ -204,6 +204,10 @@ export const BatchUpdateModal: React.FC<BatchUpdateModalProps> = ({
         return;
       }
 
+      // 立即给总进度一个初值：确认更新后不等轮询（400ms）就能看到进度条
+      const startedTotal = (startRes as { total?: number }).total ?? plugins.length;
+      setBatchProgress({ completed: 0, total: startedTotal, current: '' });
+
       let response: Awaited<ReturnType<typeof pluginAPI.getBatchUpdateProgress>> | null =
         startRes as unknown as Awaited<ReturnType<typeof pluginAPI.getBatchUpdateProgress>>;
 

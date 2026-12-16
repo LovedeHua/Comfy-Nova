@@ -9,6 +9,35 @@
 - 变更条目用 `- ` 开头；分节用 `### 修复` / `### 改进` / `### 新增`
 - 与 `source-code/comfyui_box_version.py` 的版本号保持一致
 
+## V1.8.5
+
+> 发布日期：2026-12-16
+
+### 问题修复
+
+- **批量更新进度条点击确认后不显示**：V1.8.4 加了逐插件进度条，但点「确认更新」后进度条始终不出现。
+  根因是 `ConfirmUpdateDialog` 的确认按钮用了 Radix `AlertDialogAction`（本质是 `Dialog.Close`）。
+  点击时先执行 `onClick={onConfirm}`，紧接着 Radix 仍会触发 `onOpenChange(false)`，
+  而对话框把它接到 `onCancel`，一路调到 `onClose()`，`PluginList` 的 `setShowBatchUpdate(false)`
+  立刻卸载整个进度模态框——进度条 UI 即便存在也永远来不及显示。
+  修复：确认按钮 `onClick` 里 `event.preventDefault()`（Radix 的 composeEventHandlers 遇
+  defaultPrevented 会跳过自动关闭），由 `onConfirm` 自己接管状态切换；
+  同时移除取消按钮上重复的 `onClick={onCancel}`（Cancel 走 `onOpenChange(false)` 已调用一次，
+  原来同一次点击会触发两次 `onCancel`）。
+- **进度条文案占位符不替换**：新增的 `overallProgress` / `currentPlugin` 用了 `{{completed}}`，
+  但项目 i18next 配置的是单花括号 `prefix: '{' suffix: '}'`，占位符不会被替换。
+  已修正为 `{completed}` / `{name}`（中英文）。
+- **确认后进度条延迟出现**：启动批量更新返回 `total` 后立即设置总进度初值，不必等第一次轮询（400ms）。
+
+### 测试
+
+- `ConfirmUpdateDialog`：确认只触发 `onConfirm` 不触发 `onCancel`；取消只触发一次 `onCancel`
+- `BatchUpdateModal.progress`：点击确认后进度条出现且模态框不被卸载（去掉修复会失败）
+- 测试 setup 的 `localStorage` mock 改为先于 `@/i18n` 加载（动态 import），修复
+  `localStorage.getItem is not a function` 导致整套插件测试无法启动的问题
+
+---
+
 ## V1.8.4
 
 > 发布日期：2026-12-16

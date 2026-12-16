@@ -1,8 +1,10 @@
 import '@testing-library/jest-dom'
 import { vi, beforeAll } from 'vitest'
-import i18n from '@/i18n'
 
-// Mock localStorage
+// jest-dom 与 testing-library 会访问 localStorage；i18n 在模块初始化时也会读
+// localStorage，所以 mock 必须先于任何会触发 import 侧效应的模块落地。
+// 之前 i18n 放在文件顶部 import，模块求值早于 mock，导致
+// "localStorage.getItem is not a function"。
 const localStorageMock = {
   getItem: vi.fn(),
   setItem: vi.fn(),
@@ -12,9 +14,13 @@ const localStorageMock = {
 
 global.localStorage = localStorageMock as any
 
+
 // 组件断言依赖中文文案，而 jsdom 的 navigator.language 默认为 en-US，
 // 必须在每个测试文件执行前强制锁定语言，否则 useTranslation 返回英文资源导致断言失败。
 beforeAll(async () => {
+  // 动态 import：ESM 的静态 import 会被提升到文件顶部，早于上面的
+  // global.localStorage 赋值执行，i18n 初始化时读 localStorage 会抛 TypeError。
+  const { default: i18n } = await import('@/i18n')
   await i18n.changeLanguage('zh-CN')
 })
 

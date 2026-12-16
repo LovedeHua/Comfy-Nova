@@ -88,10 +88,24 @@ export const ConfirmUpdateDialog: React.FC<ConfirmUpdateDialogProps> = ({
         </div>
 
         <AlertDialogFooter>
-          <AlertDialogCancel onClick={onCancel}>
+          {/* Cancel 同样是 Radix Close：关闭时 onOpenChange(false) 已调用 onCancel，
+              这里不再绑 onClick，避免同一次点击触发两次 onCancel */}
+          <AlertDialogCancel>
             {t('common.cancel')}
           </AlertDialogCancel>
-          <AlertDialogAction onClick={onConfirm}>
+          {/*
+            注意：AlertDialogAction 是 Radix 的 Close，点击后除了执行 onClick
+            还会触发 onOpenChange(false)。本对话框的 onOpenChange 接到 onCancel，
+            会再调 onClose 把父级的进度模态框一并卸载掉——确认更新时进度条就永远
+            看不到。preventDefault 会让 Radix 的 composeEventHandlers 跳过自动关闭，
+            由 onConfirm 自己接管状态切换。
+          */}
+          <AlertDialogAction
+            onClick={(event) => {
+              event.preventDefault();
+              onConfirm();
+            }}
+          >
             {t('plugin.confirmUpdate.confirm')}
           </AlertDialogAction>
         </AlertDialogFooter>

@@ -63,6 +63,9 @@ vi.mock('lucide-react', () => ({
   AlertCircle: () => <span data-testid="alert-icon" />,
   TrendingUp: () => <span data-testid="trending-icon" />,
   X: () => <span data-testid="close-icon" />,
+  // ConfirmUpdateDialog 渲染时用到；原先 mock 缺这个图标，所有用例在
+  // 挂载确认对话框时直接抛 "No AlertTriangle export is defined"。
+  AlertTriangle: () => <span data-testid="alert-triangle-icon" />,
 }));
 
 describe('BatchUpdateModal', () => {
