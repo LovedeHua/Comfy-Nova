@@ -9,6 +9,37 @@
 - 变更条目用 `- ` 开头；分节用 `### 修复` / `### 改进` / `### 新增`
 - 与 `source-code/comfyui_box_version.py` 的版本号保持一致
 
+## V1.8.6
+
+> 发布日期：2026-12-17
+
+### 问题修复
+
+- **禁用的插件更新时看似卡住、实际误更新了 ComfyUI 根仓库**：插件目录里 `.git` 结构不完整
+  （缺 `HEAD` / `config` / `index`，只剩 `objects/` 等残余）时，旧实现只判断 `.git` 文件夹存在，
+  仍把它当合法仓库。Git 随后向上找到父目录，把整个 ComfyUI 根仓库当作目标：
+  日志记录「插件更新成功」，实际被快进的是 ComfyUI 根仓库，插件自己的文件一点没动。
+  修复：`GitUtils.validate_repo()` 要求 `git rev-parse --show-toplevel` 解析结果必须等于插件目录自身；
+  所有 Git 命令通过 `GIT_CEILING_DIRECTORIES` 禁止越过插件目录向上借仓库；
+  `is_git_repo()` 额外要求 `.git` 内有 `HEAD` 和 `objects/`。
+  单插件更新、版本切换、插件列表 Git 信息检测三条路径都使用这套校验；损坏的插件会直接返回
+  「插件目录的 Git 仓库不完整…请重新安装该插件」，不再提供更新按钮、也不会继续沿用缓存里的“有更新”状态。
+- **Git 命令超时形同虚设**：Windows 上 `subprocess.run(timeout=...)` 只结束直接子进程，
+  `git-remote-https` 等孙进程仍持有 stdout/stderr 管道，`communicate()` 会继续等待，
+  实测设 `timeout=2` 秒的命令拖到 29 秒才返回，批量更新因此长时间看起来卡死。
+  修复：改为 `Popen` + `communicate(timeout=...)`，超时后用 `taskkill /F /T`（POSIX 用进程组）
+  结束整棵进程树并在限时内回收管道，超时立即返回失败结果。
+- **单插件更新进度弹窗可能停在“更新中”**：后端返回空响应时未结束等待态；现在与抛异常一样
+  显示失败结果并允许正常关闭。
+
+### 测试
+
+- 新增后端 `tests/unit/core/plugin/test_git_repo_boundary.py`：残缺 `.git` 的禁用插件被拒绝且父仓库 HEAD/远端引用不变；
+  `.git` 完整的 `.disabled` 插件仍能自己更新；超时 3 秒内返回并清理孙进程；普通命令输出/退出码保持正确
+- 新增前端 `PluginUpdateProgressDialog.test.tsx`：失败、抛异常、空响应、成功四种结果都进入终态
+
+---
+
 ## V1.8.5
 
 > 发布日期：2026-12-16

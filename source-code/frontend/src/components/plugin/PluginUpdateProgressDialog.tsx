@@ -181,6 +181,11 @@ export function PluginUpdateProgressDialog({
               plugin: result.plugin,
             })
           }
+        } else {
+          // 空响应同样要结束等待态，否则弹窗会一直停在“更新中”
+          setIsComplete(true)
+          setIsSuccess(false)
+          setResultMessage(t('plugin.updateProgress.updateFailed'))
         }
       }).catch(err => {
         setIsComplete(true)
@@ -203,6 +208,10 @@ export function PluginUpdateProgressDialog({
               plugin: result.plugin,
             })
           }
+        } else {
+          setIsComplete(true)
+          setIsSuccess(false)
+          setResultMessage(t('plugin.updateProgress.switchFailed'))
         }
       }).catch(err => {
         setIsComplete(true)
@@ -259,6 +268,10 @@ export function PluginUpdateProgressDialog({
           setProgress(100)
           onComplete({ success: true, message: result.message || '', plugin: result.plugin })
         }
+      } else {
+        setIsComplete(true)
+        setIsSuccess(false)
+        setResultMessage(mode === 'update' ? t('plugin.updateProgress.updateFailed') : t('plugin.updateProgress.switchFailed'))
       }
     } catch {
       setIsComplete(true)

@@ -85,12 +85,23 @@ class PluginManager:
             if progress_callback:
                 progress_callback({'stage': 'preparing', 'progress': 5, 'message': f'正在准备更新 {plugin_name}...'})
             
-            # 检查是否为 Git 仓库
+            # 检查是否为有效且独立的 Git 仓库（仅有 .git 目录不够：结构不完整时
+            # Git 会向上借用父目录仓库，可能误更新 ComfyUI 根仓库）
             if not self.git_utils.is_git_repo(plugin_path):
                 return UpdateResult(
                     plugin_name=plugin_name,
                     success=False,
                     message="不是 Git 仓库"
+                )
+            is_valid_repo, repo_error = self.git_utils.validate_repo(plugin_path)
+            if not is_valid_repo:
+                if progress_callback:
+                    progress_callback({'stage': 'error', 'progress': -1, 'message': f'{plugin_name} 更新失败: {repo_error}'})
+                return UpdateResult(
+                    plugin_name=plugin_name,
+                    success=False,
+                    message=repo_error,
+                    error=repo_error
                 )
             
             # 1. 保存更新前的依赖
@@ -611,6 +622,16 @@ class PluginManager:
                     plugin_name=plugin_name,
                     success=False,
                     message="不是 Git 仓库"
+                )
+            is_valid_repo, repo_error = self.git_utils.validate_repo(plugin_path)
+            if not is_valid_repo:
+                if progress_callback:
+                    progress_callback({'stage': 'error', 'progress': -1, 'message': f'{plugin_name} 版本切换失败: {repo_error}'})
+                return UpdateResult(
+                    plugin_name=plugin_name,
+                    success=False,
+                    message=repo_error,
+                    error=repo_error
                 )
             
             if progress_callback:

@@ -9,6 +9,7 @@ import subprocess
 import os
 import platform
 import re
+import signal
 import time
 from typing import Dict, List, Optional, Tuple
 from pathlib import Path
@@ -243,6 +244,9 @@ class GitUtils:
 
             for attempt, mirror in enumerate(mirrors_to_try):
                 env_copy = command_env.copy()
+                # 禁止 Git 越过插件目录向上发现仓库：.git 不完整时 Git 会退回到父目录
+                # （例如 ComfyUI 根仓库），导致 pull/log 等命令作用到根仓库而不是插件。
+                env_copy["GIT_CEILING_DIRECTORIES"] = str(Path(cwd).resolve().parent)
                 
                 if mirror:
                     env_copy["GIT_CONFIG_COUNT"] = "1"
@@ -258,21 +262,29 @@ class GitUtils:
                     logger.dev("[GitUtils] 镜像重试预算耗尽，放弃剩余尝试")
                     break
 
-                result = subprocess.run(
+                is_windows = platform.system() == "Windows"
+                process = subprocess.Popen(
                     cmd,
                     cwd=str(cwd),
-                    capture_output=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
                     text=True,
-                    timeout=remaining,
                     encoding='utf-8',
                     errors='replace',
                     env=env_copy,
-                    creationflags=creation_flags
+                    creationflags=creation_flags | (subprocess.CREATE_NEW_PROCESS_GROUP if is_windows else 0),
+                    start_new_session=not is_windows,
                 )
-                
-                success = result.returncode == 0
-                stdout = result.stdout.strip()
-                stderr = result.stderr.strip()
+                try:
+                    stdout_raw, stderr_raw = process.communicate(timeout=remaining)
+                except subprocess.TimeoutExpired:
+                    # subprocess.run 在 Windows 只结束直接子进程 git.exe，孙进程仍持有管道，
+                    # 实测 timeout=2 的命令要拖到 29 秒才返回；批量更新因此看似卡死。
+                    self._terminate_process_tree(process)
+                    return False, "", f"命令执行超时（{timeout or self.timeout}秒）"
+                success = process.returncode == 0
+                stdout = (stdout_raw or "").strip()
+                stderr = (stderr_raw or "").strip()
                 
                 if success:
                     if attempt > 0:
@@ -295,6 +307,39 @@ class GitUtils:
         except Exception as e:
             return False, "", str(e)
     
+    @staticmethod
+    def _terminate_process_tree(process: subprocess.Popen, drain_timeout: float = 5.0) -> None:
+        """结束 Git 进程及其派生的全部子进程，并在限时内回收管道。
+
+        Windows 上只 kill 直接子进程 git.exe 时，git-remote-https 等孙进程仍可能
+        持有 stdout/stderr 管道；communicate() 会继续等待管道关闭，导致设置的超时
+        形同虚设。这里用 taskkill /T 结束整棵进程树，再限时回收，保证超时后调用方
+        能立即拿到失败结果。
+        """
+        if platform.system() == "Windows":
+            try:
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(process.pid)],
+                    capture_output=True,
+                    timeout=drain_timeout,
+                    creationflags=subprocess.CREATE_NO_WINDOW,
+                )
+            except Exception:
+                pass
+        else:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except Exception:
+                pass
+        try:
+            process.kill()
+        except Exception:
+            pass
+        try:
+            process.communicate(timeout=drain_timeout)
+        except Exception:
+            pass
+
     def _get_git_mirror_priority_list(self) -> List[Optional[str]]:
         """
         获取 Git 镜像优先级列表
@@ -354,7 +399,44 @@ class GitUtils:
             是否为 Git 仓库
         """
         git_dir = path / ".git"
-        return git_dir.exists() and git_dir.is_dir()
+        if not git_dir.is_dir():
+            return False
+        # 仅有 .git 目录不代表是有效仓库：HEAD/objects 缺失时 Git 会一路向上
+        # 发现父目录仓库（如 ComfyUI 根仓库），git 操作就会作用到根仓库上。
+        # 这里做无子进程的结构预检；完整归属校验见 validate_repo。
+        return (git_dir / "HEAD").is_file() and (git_dir / "objects").is_dir()
+    
+    def validate_repo(self, repo_path: Path) -> Tuple[bool, str]:
+        """确认目录自身是完整且独立的 Git 仓库，而不是借用了父目录的仓库。
+
+        仅检查 .git 目录存在不够：.git 缺少 HEAD/config/index 时，Git 会继续向上
+        查找，若插件位于 ComfyUI 根仓库内，后续 pull/log 等命令就会作用到根仓库。
+        这里以 Git 实际解析出的仓库顶层目录必须等于 repo_path 本身为准。
+
+        Args:
+            repo_path: 待校验的插件目录。
+
+        Returns:
+            元组 (是否有效, 错误信息)。
+        """
+        if not repo_path.exists() or not repo_path.is_dir():
+            return False, f"插件目录不存在: {repo_path}"
+        if not self.is_git_repo(repo_path):
+            return False, "插件目录的 Git 仓库不完整（.git 缺少 HEAD 或 objects），请重新安装该插件"
+        ok, stdout, stderr = self._run_command(
+            ["rev-parse", "--show-toplevel"], repo_path, timeout=min(self.timeout, 10)
+        )
+        if not ok or not stdout.strip():
+            detail = stderr.strip() or "git rev-parse 失败"
+            return False, f"插件 Git 仓库不可用: {detail}"
+        try:
+            actual_root = Path(stdout.strip()).resolve()
+            expected_root = repo_path.resolve()
+        except OSError as exc:
+            return False, f"解析插件 Git 仓库路径失败: {exc}"
+        if os.path.normcase(str(actual_root)) != os.path.normcase(str(expected_root)):
+            return False, f"插件目录不是独立的 Git 仓库（实际解析到 {actual_root}）"
+        return True, ""
     
     def get_local_repo_summary(self, repo_path: Path) -> dict:
         """一次 git 进程取回大部分本地元数据。
@@ -849,6 +931,10 @@ class GitUtils:
             提交日志列表，每项包含 hash, message, date
         """
         logger.debug(f"[GitUtils] 获取 {repo_path.name} 的提交历史，限制: {limit}, 分支: {branch or 'FETCH_HEAD'}")
+        is_valid_repo, repo_error = self.validate_repo(repo_path)
+        if not is_valid_repo:
+            logger.debug(f"[GitUtils] {repo_path.name} 仓库校验失败: {repo_error}")
+            return []
         
         fetch_success, fetch_stdout, fetch_stderr = self._run_command(
             ['fetch', '--quiet', 'origin'],
@@ -1004,6 +1090,10 @@ class GitUtils:
         backup_path = None
         
         try:
+            is_valid_repo, repo_error = self.validate_repo(repo_path)
+            if not is_valid_repo:
+                return False, repo_error
+            
             if branch is None:
                 branch = self.get_current_branch(repo_path)
                 if not branch:
@@ -1162,6 +1252,11 @@ class GitUtils:
         backup_path = None
         
         try:
+            is_valid_repo, repo_error = self.validate_repo(repo_path)
+            if not is_valid_repo:
+                if progress_callback:
+                    progress_callback({'stage': 'error', 'progress': -1, 'message': repo_error})
+                return False, repo_error
             if progress_callback:
                 progress_callback({'stage': 'preparing', 'progress': 5, 'message': f'正在准备切换 {repo_path.name} 的版本...'})
             
@@ -1407,6 +1502,8 @@ class GitUtils:
             if platform.system() == "Windows":
                 creation_flags = subprocess.CREATE_NO_WINDOW
             
+            ceiling_env = os.environ.copy()
+            ceiling_env["GIT_CEILING_DIRECTORIES"] = str(Path(repo_path).resolve().parent)
             result = subprocess.run(
                 [self.git_path, 'status'],
                 cwd=str(repo_path),
@@ -1415,7 +1512,8 @@ class GitUtils:
                 timeout=10,
                 encoding='utf-8',
                 errors='replace',
-                creationflags=creation_flags
+                creationflags=creation_flags,
+                env=ceiling_env
             )
             
             # 检查错误输出中是否包含 safe.directory 相关的错误

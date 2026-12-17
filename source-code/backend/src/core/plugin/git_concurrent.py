@@ -485,6 +485,9 @@ class GitConcurrent:
         
         try:
             repo_path = plugin.path
+            is_valid_repo, repo_error = self.git_utils.validate_repo(repo_path)
+            if not is_valid_repo:
+                raise Exception(repo_error)
             
             # 步骤 0-5: 一次调用取回权限状态、远端地址、分支、hash、提交时间。
             #
@@ -652,8 +655,15 @@ class GitConcurrent:
             updated.default_branch = plugin.default_branch
             updated.commit_hash = plugin.commit_hash
             updated.commit_date = plugin.commit_date
-            updated.has_update = plugin.has_update
-            updated.behind_commits = plugin.behind_commits
+            if any(marker in error_message for marker in ("Git 仓库不完整", "不是独立的 Git 仓库", "插件目录不存在")):
+                # 仓库结构损坏时不能再沿用缓存的“可更新”状态，否则界面会一直提供更新按钮
+                updated.has_update = False
+                updated.behind_commits = 0
+                updated.branch = ""
+                updated.commit_hash = ""
+            else:
+                updated.has_update = plugin.has_update
+                updated.behind_commits = plugin.behind_commits
             updated.dependency_updated = plugin.dependency_updated
             updated.dependency_viewed = plugin.dependency_viewed
             
